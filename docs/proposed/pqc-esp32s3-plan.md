@@ -1,6 +1,6 @@
 # Plan: Independent post-quantum implementation for ESP32-S3 (wolfSSL-PQC feature parity)
 
-Status: DRAFT v4 · Date: 2026-12-03 · Target base: fork branch **`kct-idf-v6.1.1`** (`ce3f348`,
+Status: FINAL DRAFT v4.1 (critic loop: 6.0 → 6.8 → 6.8 → 7.4; stopped at the 4-iteration cap) · Date: 2026-12-03 · Target base: fork branch **`kct-idf-v6.1.1`** (`ce3f348`,
 Mbed TLS 4.1.1 / TF-PSA-Crypto 1.1.1) for ESP-IDF **v6.1.1**
 
 Changes v3→v4: Phase 2 rebuilt on upstream 1.3.0's own SHAKE path, allocator and key format;
@@ -8,6 +8,9 @@ KEM shared-secret handling specified with PSA key attributes; shared size macros
 `pub_raw`, handshake `peerkey`, `debug.c`) decoupled; constant-time tests aimed at the PQCP
 `ct.h` primitives and gating P2; ACVP derandomised test hooks; fuzzing; similarity scan and
 AI-assisted-code clause; all hybrid share sizes; SLH-DSA settled verify-only; QEMU resolved.
+v4→v4.1: outgoing-record limit for ML-DSA certificates; ML-KEM decision D5 and known RAM figures;
+size-macro audit list; wider provenance scan; entropy; dudect method; allocator shim moved to P2;
+SBOM location corrected; debug.c fix corrected.
 
 ## 0. Scope, provenance model, decisions
 
@@ -26,7 +29,8 @@ linking it.
 | D1 | Integrate permissively licensed PQCP code + upstream TF-PSA-Crypto driver (A) or write every primitive from FIPS text (B)? | **A**: `mlkem-native`/`mldsa-native` (Apache-2.0 OR ISC OR MIT, C90, CBMC memory-safety proofs), upstream driver (same licence as this repo). B adds ≥ 30 engineer-weeks + external side-channel review | P0.5 |
 | D2 | Extend or supersede the `feature/pqc_support` prototype (§1.1)? | **Supersede**; harvest tests | P4 |
 | D3 | PQCP working memory: upstream static `.bss` pool (`TF_PSA_CRYPTO_PQCP_BUFFER_ALLOC`) or heap? | **Heap** (internal RAM) via `MLD/MLK_CONFIG_CUSTOM_ALLOC_FREE`; the static pool permanently reserves ≈ 50 KB DRAM for ML-DSA-65 (REDUCE_RAM keygen-PCT peak 50 048 B), which Wi-Fi apps can't spare. Keep the static pool as a Kconfig alternative for deterministic-memory products | P2 |
-| D4 | ML-DSA private-key storage: seed only, or seed‖expanded (upstream format)? | **Upstream format** for volatile keys; persistent keys stored seed-only (32 B ITS blob) and expanded on load, so ITS/NVS blobs stay small | P2 |
+| D4 | ML-DSA private-key storage: seed only, or seed‖expanded? | Use upstream's existing expansion (`tf_psa_crypto_mldsa_expand_private_key`, standard vs custom key buffers): volatile keys seed‖expanded; persistent keys stored seed-only (32 B ITS blob) | P2 |
+| D5 | ML-KEM key representation and keygen PCT for ephemeral TLS keys | Ephemeral TLS keys: keep expanded `dk` in the slot for the handshake's lifetime (avoids re-expansion on decaps, costs 2400 B per 768 slot); persistent keys: 64 B seed. `MLK_CONFIG_KEYGEN_PCT` **on** (FIPS 203 practice; keygen heap 15 552 vs 10 176 B for 768) unless P6 shows the handshake budget is missed | P3 |
 
 With D1 = A no wolfSSL input exists anywhere, so this is an **independent-implementation
 policy**, not a two-team clean room. Effort figures (§4) are my estimates for one engineer who
@@ -38,7 +42,7 @@ knows Mbed TLS internals, not measurements; re-baseline after P2.
 | Item | State | Evidence |
 |---|---|---|
 | ML-DSA | `mldsa-native` vendored, 15-line stub driver, only level 87 instantiated; experimental `TF_PSA_CRYPTO_PQCP_MLDSA_ENABLED`, `..._87_ENABLED` | `tf-psa-crypto/drivers/pqcp/src/*`, `include/psa/crypto_config.h:2013-2045` |
-| mldsa-native config | `MLD_CONFIG_NO_RANDOMIZED_API` set; `REDUCE_RAM`, `CUSTOM_ALLOC_FREE` **[EXPERIMENTAL]**; `SERIAL_FIPS202_ONLY`; constant-time via own `mld_value_barrier_*`/cmov in `ct.h` (does not use `mbedtls_ct_*`) | `pqcp-config.h:61`, `mldsa_native_config.h:445,635,681`, `mldsa/src/ct.h:99-124` |
+| mldsa-native config | In-tree `pqcp-config.h` **sets** `CUSTOM_ZEROIZE`, `INTERNAL_API_QUALIFIER`, `MULTILEVEL_BUILD`, `NAMESPACE_PREFIX`, `NO_RANDOMIZED_API`, `NO_SUPERCOP`. **Available, not set:** `REDUCE_RAM`, `CUSTOM_ALLOC_FREE` (both [EXPERIMENTAL]), `SERIAL_FIPS202_ONLY`; constant-time via own `mld_value_barrier_*`/cmov in `ct.h` (does not use `mbedtls_ct_*`) | `pqcp-config.h:61`, `mldsa_native_config.h:445,635,681`, `mldsa/src/ct.h:99-124` |
 | ML-KEM, PSA PQC IDs, `psa_encapsulate` | Absent | grep `tf-psa-crypto/include` |
 | LMS | `extras/lms.c`, `lmots.c`; sign behind `MBEDTLS_LMS_PRIVATE` | `crypto_config.h:762-785` |
 | pk | `extras/pk.c, pk_wrap.c, pkparse.c, pkwrite.c`; `pub_raw[MBEDTLS_PK_MAX_PUBKEY_RAW_LEN]` inline in every `mbedtls_pk_context` | `include/mbedtls/pk.h:124` |
@@ -105,8 +109,9 @@ default-on. Harvest test certificates, interop setup, author notes; author attes
    line against the allowed inputs; it goes through the same scan (item 4). (This plan itself was
    drafted with an AI assistant.)
 4. **Mechanical check:** CI job run by a non-author compares every PR's added C against wolfSSL
-   PQC sources (`wolfcrypt/src/wc_mlkem*.c`, `dilithium.c`, `wc_lms*.c`, `wc_xmss*.c`,
-   SLH-DSA/SPHINCS files) with ScanCode-toolkit copyright/licence detection plus a token-based
+   sources — all of `src/` (incl. `tls.c` TLSX_KeyShare*, `internal.c`) and `wolfcrypt/src/`
+   (incl. `asn.c`, `wc_mlkem*.c`, `dilithium.c`, `wc_lms*.c`, `wc_xmss*.c`, SLH-DSA files,
+   `port/**`, `*.S`) — for all added C **and assembly**, with ScanCode-toolkit copyright/licence detection plus a token-based
    similarity tool (e.g. JPlag); any match ≥ the threshold set at P0 (proposal: 10 consecutive
    normalised tokens outside spec-defined constant tables) blocks merge pending review.
    wolfSSL sources live only in that job's container, never in the repo or on authors' machines.
@@ -155,6 +160,9 @@ P4, P5b ─► P6           P8 (ESP-IDF) and P9 (fuzzing) run alongside from P2
   The tip of P0.5 is the **size baseline** for all later "0 B delta" checks.
 
 ### Phase 6-early – constant-time kernels on silicon (gates P2 exit and P3 start)
+- Method: timing via `CCOUNT`; test code and data in IRAM/DRAM (no flash-cache effects);
+  measuring task pinned to core 1 at max priority with interrupts masked around each sample,
+  core 0 idle; input classes fixed-vs-random generated from a seeded DRBG and interleaved randomly.
 - dudect on an S3 DevKit for the primitives as GCC emits them for LX7 at the ESP-IDF optimisation
   level: `mld_value_barrier_*`/cmov and Montgomery/Barrett reduction from mldsa-native `ct.h`;
   the same from the pinned mlkem-native commit (built out-of-tree until P3 vendors it), including
@@ -166,6 +174,13 @@ P4, P5b ─► P6           P8 (ESP-IDF) and P9 (fuzzing) run alongside from P2
   before P2 exits / P3 starts.
 
 ### Phase 1 – PSA API surface
+- Size macros: upstream `crypto_sizes.h` has no PQ terms yet. Decide per macro whether ML-DSA/
+  ML-KEM enter `PSA_EXPORT_KEY_PAIR_MAX_SIZE`, `PSA_EXPORT_PUBLIC_KEY_MAX_SIZE`,
+  `PSA_SIGNATURE_MAX_SIZE` (→ `MBEDTLS_PK_SIGNATURE_MAX_SIZE`, `pk.h:64`), KEM ciphertext/
+  shared-secret sizes, and the derived `MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE`. Deliverable:
+  `git grep` audit of every user, committed as a table in the delta log; known users to fix:
+  `xxdh_psa_peerkey` (`ssl_misc.h:761`), `debug.c:213`, `sig[]` stack array in
+  `x509write_crt.c:390` (4627 B with ML-DSA-87), `pub_raw[]` (`pk.h:124`), static key slots.
 - Identifiers per PSA Crypto API 1.5 (ML-DSA as upstream `private/mldsa.h`; ML-KEM
   `PSA_KEY_TYPE_ML_KEM_KEY_PAIR` 0x7004 / public 0x4004 / `PSA_ALG_ML_KEM` 0x0c000200; LMS, HSS,
   XMSS, XMSS^MT, SLH-DSA for P7), copied from spec text.
@@ -182,12 +197,13 @@ P4, P5b ─► P6           P8 (ESP-IDF) and P9 (fuzzing) run alongside from P2
   `PSA_ALG_ML_DSA`; keep zero `rnd` for the deterministic algorithm. HashML-DSA.
 - SHAKE: keep upstream `psa_driver_wrapper_xof_*` path (no ESP SHA-3 hardware, so it reaches
   builtin `sha3.c`); no separate BYO mapping.
-- Memory (D3): `MLD_CONFIG_REDUCE_RAM` + `CUSTOM_ALLOC_FREE` → ESP allocator (P8) using internal
-  RAM; upstream static pool remains selectable; its lock uses `mbedtls_mutex_*`, so require
+- Memory (D3): `MLD_CONFIG_REDUCE_RAM` + `CUSTOM_ALLOC_FREE` → a small `heap_caps_malloc(
+  MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)` shim written **in this phase** (without it mldsa-native puts
+  ≈ 44 KB of ML-DSA-65 sign buffers on the stack); P8 only packages it. upstream static pool remains selectable; its lock uses `mbedtls_mutex_*`, so require
   `MBEDTLS_THREADING_C` (ESP-IDF default on) when the pool is chosen on dual-core S3.
 - Keys (D4): seed-only persistent storage, expand on load; check ESP-IDF ITS blob limits.
-- Stack: move upstream's sign-from-seed `secret`/`public` stack arrays into the allocator
-  (upstream contribution); `-fstack-usage` per entry point on host.
+- Stack: move upstream's `secret`/`public` stack arrays (sign-from-seed and the 2592 B
+  `public[]` arrays in expand/keygen) into the allocator (upstream contribution); `-fstack-usage` per entry point on host.
 - ACVP: `MBEDTLS_TEST_HOOKS`-only entry points that take `rnd` explicitly, used by the ACVP
   `.data` suites (hedged sigGen vectors provide `rnd`).
 - **Exit:** ACVP ML-DSA keyGen/sigGen/sigVer (44/65/87) pass; vendored KAT matches; P6-early
@@ -240,19 +256,30 @@ Hybrid share buffer sized to the max over compiled-in groups, **separate** from
   parse/write, sign/verify via `psa_{sign,verify}_message`.
 - Store ML-DSA public keys **out of line** (heap pointer) so `MBEDTLS_PK_MAX_PUBKEY_RAW_LEN` and
   `pub_raw[]` in every `mbedtls_pk_context` don't grow.
-- Decouple `xxdh_psa_peerkey` (`ssl_misc.h:761`) and `debug.c:213` from
-  `PSA_EXPORT_PUBLIC_KEY_MAX_SIZE` (use ECDH/FFDH-specific maxima) so ML-DSA's 1952/2592 B keys
-  don't inflate handshake structs and stacks.
+- Decouple from the PQ-inclusive PSA maxima: `xxdh_psa_peerkey` (`ssl_misc.h:761`, ECDH/FFDH
+  maximum); `debug.c:213` `debug_print_pk` (prints any certificate key incl. RSA: size with a
+  classical pk maximum and print PQ keys truncated or from a heap buffer); `x509write_crt.c:390`
+  `sig[]` (heap-allocate for PQ); static key-slot buffer size (document the PQ cost or keep PQ
+  keys out of static slots).
 - **Exit:** pk suite round-trips DER/PEM; `sizeof(mbedtls_pk_context)`, `sizeof(mbedtls_x509_crt)`,
-  `sizeof(mbedtls_ssl_handshake_params)` with PQ on equal their PQ-off values (unit test prints and
-  asserts).
+  `sizeof(mbedtls_ssl_handshake_params)` and `MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE` with PQ on
+  equal their PQ-off values; `x509write_crt` stack high-water unchanged (unit test asserts).
 
 ### Phase 5b – X.509 and TLS 1.3 auth
 - RFC 9881 OIDs (…3.4.3.17/.18/.19) in `x509_oid.c`; message-based verify branches in
   `x509_crt.c` (chain, CRL, CSR); writers.
 - Signature schemes 0x0904–0x0906 (`draft-ietf-tls-mldsa`, pinned rev), TLS 1.3 only.
-- ML-DSA-65 chain ≈ 11 KB+ fits `SSL_IN_CONTENT_LEN` 16384; document the minimum.
-- **Exit:** ssl-opt `tls13_mldsa{44,65}_{srv,mutual}`; x509 tests with OpenSSL-generated certs.
+- Incoming: ML-DSA-65 chain ≈ 11 KB+ fits `SSL_IN_CONTENT_LEN` 16384.
+- **Outgoing:** TLS has no outgoing handshake fragmentation here; messages larger than
+  `MBEDTLS_SSL_OUT_CONTENT_LEN` fail ("Record too large", `library/ssl_msg.c:2531`). ESP-IDF
+  default is 4096 B, while one ML-DSA-65 certificate is ≈ 5.7 KB (ML-DSA-44 ≈ 4 KB). So on S3
+  defaults the device can only be a **client with server-only ML-DSA auth**. Sending ML-DSA
+  certificates (server role, or client cert in mutual auth) needs `OUT_CONTENT_LEN` ≥ the
+  Certificate message size (≈ 8 KB for a 44 leaf, ≈ 12 KB for a 65 leaf + intermediate): P8 Kconfig
+  warns/depends; RAM cost goes into §5.
+- **Exit:** ssl-opt `tls13_mldsa{44,65}_{srv,mutual}` with enlarged `OUT_CONTENT_LEN`, plus
+  `tls13_mldsa65_mutual_default_outlen` asserting a clean, diagnosable failure with 4096 B;
+  x509 tests with OpenSSL-generated certs.
 
 ### Phase 6 – performance and whole-operation timing
 - ESP-IDF bench app: cycles p50/p99/max over 1000 runs, internal heap peak, stack high-water,
@@ -270,12 +297,20 @@ Hybrid share buffer sized to the max over compiled-in groups, **separate** from
 - **Exit:** ACVP SLH-DSA sigVer; RFC 8554/8391 vectors; verify p99 on S3 recorded.
 
 ### Phase 8 – ESP-IDF v6.1.1 integration (ESP-IDF repo, owner named)
+- Concrete change: `components/mbedtls/CMakeLists.txt` driver loop (v6.1.1 line ~576,
+  `foreach(subdir IN ITEMS builtin everest p256-m)`) and `add_dependencies` (~324) gain `pqcp`.
 - Kconfig per algorithm (default off), PQ options `depends on MBEDTLS_INTERNAL_MEM_ALLOC`; CMake
   lists for `drivers/pqcp`; allocator → `heap_caps_malloc(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)`;
   debug-build assert `!esp_ptr_external_ram()` on PQ secret buffers; Kconfig help stating minimum
   stack for tasks doing TLS with PQ (main task default 3584 B is too small; document for
   `esp-tls`/`esp_http_client` users); unit-test app; `https_request` example with X25519MLKEM768.
-- `sbom.yml` entries and third-party licence notices for `mlkem-native`/`mldsa-native`.
+- PSA key-slot count (`MBEDTLS_PSA_KEY_SLOT_COUNT`) and max concurrent handshakes reviewed for
+  multi-share (≥ 3 extra volatile slots per handshake).
+- Entropy: Kconfig help — PQ keygen/hedged signing use `psa_generate_random`; on S3 the HW RNG is a
+  true RNG only with RF on or after `bootloader_random_enable()`; provisioning-time keygen must
+  ensure one of these.
+- (In **this fork**, not ESP-IDF:) `sbom.yml` / `tf-psa-crypto/sbom.yml` entries and licence
+  notices for `mlkem-native`/`mldsa-native`.
 - **Exit:** ESP-IDF CI builds esp32s3 with each option on/off; unit-test app passes on DevKit and
   on Espressif QEMU (functional only).
 
@@ -295,7 +330,9 @@ internal RAM only (Kconfig dependency + allocator + debug assert).
 | ML-DSA-44 keygen(PCT) / sign / verify, REDUCE_RAM heap | 36 192 / 32 448 / 22 464 B (+ 2 560 B expanded sk when loaded from seed) | heap ≤ 40 KB |
 | ML-DSA-65 same | 50 048 / 44 768 (+ 4 032) / 30 720 B | heap ≤ 52 KB (tight) |
 | ML-DSA-87 verify | 41 216 B | verify-only by default on S3 |
-| ML-KEM-768 keygen / encaps / decaps | measure (P3) | heap ≤ 16 KB; p99 ≤ 100 ms each |
+| ML-KEM-768 keygen(PCT) / encaps / decaps (mlkem-native `MLK_TOTAL_ALLOC_*`) | 15 552 (10 176 no PCT) / 13 248 / 14 336 B | heap ≤ 16 KB (tight with PCT); p99 ≤ 100 ms each |
+| ML-KEM-1024 same | 22 400 (15 552) / 19 136 / 20 704 B | heap ≤ 24 KB; off by default on S3 (only for SecP384r1MLKEM1024) |
+| `OUT_CONTENT_LEN` raise for sending ML-DSA certs | ≈ +4–8 KB per connection (×2 without dynamic buffers) | only when server/mutual ML-DSA enabled |
 | Per-TLS-connection delta, hybrid + multi-share | measure (P4) | ≤ 8 KB over classical |
 | Calling-task stack, single PQ crypto op (absolute) | `-fstack-usage` (P2/P3) | ≤ 8 KB |
 | Calling-task stack, full TLS handshake with PQ (increment over classical) | measure (P4) | ≤ 2 KB |
@@ -313,6 +350,8 @@ internal RAM only (Kconfig dependency + allocator + debug assert).
 | Size-macro inflation | P5a decoupling + sizeof asserts |
 | `draft-ietf-tls-mldsa` codepoints change | Pinned rev; interop tests decide |
 | Prototype users | D2, migration note |
+| Weak entropy at keygen (RF off) | P8 Kconfig note; provisioning check |
+| ML-DSA cert sending blocked by 4096 B OUT_CONTENT_LEN | P5b scope + Kconfig dependency |
 | ESP-IDF integration lag | P8 owner in ESP-IDF repo |
 
 ## 7. Test & CI
