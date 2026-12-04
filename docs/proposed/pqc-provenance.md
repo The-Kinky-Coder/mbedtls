@@ -36,7 +36,7 @@ release; their source is `docs/crypto/1.5/` on the `gh-pages` branch of
 | TF-PSA-Crypto v1.3.0 | https://github.com/Mbed-TLS/TF-PSA-Crypto | tag `v1.3.0` → commit `1161f3fc92b07e4d9f88a80ea735891de20308a7` | Apache-2.0 OR GPL-2.0-or-later (same as this repo) |
 | ↳ constant-time Xtensa path | same | `d8c6d0f7556248e0fa3250119f04908a5ab66ec6`, `0daa3ab4c23ad2e6e12adac8f250b276577a46dc`, `49b8de4056b92e5d5a49cab630816875961e0a53`, `263ed9a82162271cd5324146113ccd0220e93bda`, `40e3f4d82d2be85d6261d70f3ce12c3405e20de2` | same |
 | ↳ Spectre-v1 mitigation (optional) | same | `7380b26aa763a54b363fb5c4d145ad9bc7d88375` | same |
-| mldsa-native | https://github.com/pq-code-package/mldsa-native | `5772b4f4a0105694b1203abb582273f78fa951b7` (the copy TF-PSA-Crypto v1.3.0 vendors) | Apache-2.0 OR ISC OR MIT; `LICENSE` blob `5fd3c1b13522c1ddb995a3c71b0c9b8a59df2c07` |
+| mldsa-native | https://github.com/Mbed-TLS/mldsa-native (Mbed TLS fork of `pq-code-package/mldsa-native`; the submodule URL in TF-PSA-Crypto v1.3.0) | `5772b4f4a0105694b1203abb582273f78fa951b7`, on branch `development` (the submodule commit at TF-PSA-Crypto v1.3.0) | Apache-2.0 OR ISC OR MIT; `LICENSE` blob `5fd3c1b13522c1ddb995a3c71b0c9b8a59df2c07` |
 | mlkem-native | https://github.com/pq-code-package/mlkem-native | tag `v2.1.0` → commit `4d69d6b0358e678e3a694ea1bb8404a41770f68e` | Apache-2.0 OR ISC OR MIT for `mlkem/*` and `dev/*`; `LICENSE` blob `79c71b1fdcc53cc17b1df99a0f4d4d48121ac174` |
 | ACVP test vectors | https://github.com/usnistgov/ACVP-Server, `gen-val/json-files/` only | `c719d09ba78c58c8a2083f0967c23fafb2e088bc` (release `v1.1.0.44`) | NIST public data |
 
@@ -44,7 +44,7 @@ Notes:
 - Only the files that `LICENSE` puts under the Apache-2.0 OR ISC OR MIT choice may be vendored
   from mldsa-native and mlkem-native. Test helpers under other terms (`test/notrandombytes/*`)
   stay out of the tree.
-- mldsa-native `v2.1.0` exists (2026-11-26). Phase 2 decides whether to move past the
+- mldsa-native `v2.1.0` exists upstream at `pq-code-package` (2026-11-26). Phase 2 decides whether to move past the
   upstream-vendored commit; until then the pin above stands.
 - mlkem-native is re-checked at Phase 3 start: newest release, and whether upstream
   TF-PSA-Crypto has vendored it first (then upstream's pin wins).
