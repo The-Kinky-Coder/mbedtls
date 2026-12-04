@@ -4,6 +4,8 @@ on:
   pull_request:
     branches: [kct-idf-v6.1.1]
     paths: ['**.c', '**.h', '**.S', '**.s', '**.inc']
+  push:
+    branches: [pqc-calibration]
   workflow_dispatch:
     inputs:
       calibrate:
@@ -80,7 +82,7 @@ jobs:
             --mode "$SCAN_MODE" --threshold "$SCAN_THRESHOLD" --json "$RUNNER_TEMP/matches.json"
 
       - name: Calibration
-        if: github.event_name == 'workflow_dispatch' && inputs.calibrate
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.calibrate)
         run: |
           c="$RUNNER_TEMP/clean"
           git clone -q https://github.com/pq-code-package/mldsa-native.git "$c/mldsa-native"
