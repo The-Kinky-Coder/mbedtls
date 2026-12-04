@@ -25,13 +25,14 @@ project list that does not include ESP-IDF; commercial licence otherwise. This r
 `Apache-2.0 OR GPL-2.0-or-later`; wolfSSL-derived code would impose GPLv3 on every product
 linking it.
 
-**Owner decisions**
+**Owner decisions** (answered 2026-12-04: D1 = A, D2 = supersede, D3 = heap with public-only
+PSRAM, D4/D5 = as recommended)
 
-| ID | Question | Recommendation | Needed before |
+| ID | Question | Decision | Needed before |
 |---|---|---|---|
 | D1 | Integrate permissively licensed PQCP code + upstream TF-PSA-Crypto driver (A) or write every primitive from FIPS text (B)? | **A**: `mlkem-native`/`mldsa-native` (Apache-2.0 OR ISC OR MIT, C90, CBMC memory-safety proofs), upstream driver (same licence as this repo). B adds ≥ 30 engineer-weeks + external side-channel review | P0.5 |
 | D2 | Extend or supersede the `feature/pqc_support` prototype (§1.1)? | **Supersede**; harvest tests | P4 |
-| D3 | PQCP working memory: upstream static `.bss` pool (`TF_PSA_CRYPTO_PQCP_BUFFER_ALLOC`) or heap? | **Heap** (internal RAM) via `MLD/MLK_CONFIG_CUSTOM_ALLOC_FREE`; the static pool permanently reserves ≈ 50 KB DRAM for ML-DSA-65 (REDUCE_RAM keygen-PCT peak 50 048 B), which Wi-Fi apps can't spare. Keep the static pool as a Kconfig alternative for deterministic-memory products | P2 |
+| D3 | PQCP working memory: upstream static `.bss` pool (`TF_PSA_CRYPTO_PQCP_BUFFER_ALLOC`) or heap? Use PSRAM? | **Heap** via `MLD/MLK_CONFIG_CUSTOM_ALLOC_FREE`, not the static pool (it would permanently reserve ≈ 50 KB DRAM). The owner's products have PSRAM but **no flash encryption**, so PSRAM holds only public data: ML-DSA verify working memory goes to PSRAM when present; keygen/sign/encaps/decaps working memory and all keys stay in internal RAM (§5) | P2 |
 | D4 | ML-DSA private-key storage: seed only, or seed‖expanded? | Use upstream's existing expansion (`tf_psa_crypto_mldsa_expand_private_key`, standard vs custom key buffers): volatile keys seed‖expanded; persistent keys stored seed-only (32 B ITS blob) | P2 |
 | D5 | ML-KEM key representation and keygen PCT for ephemeral TLS keys | Ephemeral TLS keys: keep expanded `dk` in the slot for the handshake's lifetime (avoids re-expansion on decaps, costs 2400 B per 768 slot); persistent keys: 64 B seed. `MLK_CONFIG_KEYGEN_PCT` **on** (FIPS 203 practice; keygen heap 15 552 vs 10 176 B for 768) unless P6 shows the handshake budget is missed | P3 |
 
@@ -234,9 +235,12 @@ P4, P5b ─► P6           P8 (ESP-IDF) and P9 (fuzzing) run alongside from P2
   `PSA_ALG_ML_DSA`; keep zero `rnd` for the deterministic algorithm. HashML-DSA.
 - SHAKE: keep upstream `psa_driver_wrapper_xof_*` path (no ESP SHA-3 hardware, so it reaches
   builtin `sha3.c`); no separate BYO mapping.
-- Memory (D3): `MLD_CONFIG_REDUCE_RAM` + `CUSTOM_ALLOC_FREE` → a small `heap_caps_malloc(
-  MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)` shim written **in this phase** (without it mldsa-native puts
-  ≈ 44 KB of ML-DSA-65 sign buffers on the stack); P8 only packages it. upstream static pool remains selectable; its lock uses `mbedtls_mutex_*`, so require
+- Memory (D3): `MLD_CONFIG_REDUCE_RAM` + `CUSTOM_ALLOC_FREE` → a small heap shim written **in
+  this phase** (without it mldsa-native puts ≈ 44 KB of ML-DSA-65 sign buffers on the stack); P8
+  only packages it. The shim takes an operation class set by the driver entry point: **public**
+  (verify, export-public) allocates `MALLOC_CAP_SPIRAM` when PSRAM is present, else internal;
+  **secret** (keygen, sign, encaps, decaps, key expansion) always allocates
+  `MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT`. Verify-from-PSRAM cuts internal-RAM use by 22–41 KB. upstream static pool remains selectable; its lock uses `mbedtls_mutex_*`, so require
   `MBEDTLS_THREADING_C` (ESP-IDF default on) when the pool is chosen on dual-core S3.
 - Keys (D4): seed-only persistent storage, expand on load; check ESP-IDF ITS blob limits.
 - Stack: move upstream's `secret`/`public` stack arrays (sign-from-seed and the 2592 B
@@ -383,9 +387,12 @@ Hybrid share buffer sized to the max over compiled-in groups, **separate** from
 ### Phase 8 – ESP-IDF v6.1.1 integration (ESP-IDF repo, owner named)
 - Concrete change: `components/mbedtls/CMakeLists.txt` driver loop (v6.1.1 line ~576,
   `foreach(subdir IN ITEMS builtin everest p256-m)`) and `add_dependencies` (~324) gain `pqcp`.
-- Kconfig per algorithm (default off), PQ options `depends on MBEDTLS_INTERNAL_MEM_ALLOC`; CMake
-  lists for `drivers/pqcp`; allocator → `heap_caps_malloc(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)`;
-  debug-build assert `!esp_ptr_external_ram()` on PQ secret buffers; Kconfig help stating minimum
+- Kconfig per algorithm (default off). PQ options conflict with `MBEDTLS_EXTERNAL_MEM_ALLOC`
+  unless `SECURE_FLASH_ENC_ENABLED`, because that option sends every `mbedtls_calloc`, including
+  key slots and handshake secrets, to PSRAM. New option "Place ML-DSA verify buffers in PSRAM"
+  (`depends on SPIRAM_USE_CAPS_ALLOC || SPIRAM_USE_MALLOC`, default y). CMake lists for
+  `drivers/pqcp`; packaging of the P2 allocator shim; debug-build assert `!esp_ptr_external_ram()`
+  on every secret-class allocation; Kconfig help stating minimum
   stack for tasks doing TLS with PQ (main task default 3584 B is too small; document for
   `esp-tls`/`esp_http_client` users); unit-test app; `https_request` example with X25519MLKEM768.
 - PSA key-slot count (`MBEDTLS_PSA_KEY_SLOT_COUNT`) and max concurrent handshakes reviewed for
@@ -406,8 +413,18 @@ Hybrid share buffer sized to the max over compiled-in groups, **separate** from
 
 ## 5. Budgets (thresholds are proposals for owner approval)
 
-PSRAM policy: secrets, seeds, expanded keys, PQ working buffers and TLS handshake secrets live in
-internal RAM only (Kconfig dependency + allocator + debug assert).
+PSRAM policy (D3). ESP-IDF v6.1.1 encrypts PSRAM in hardware only when flash encryption is
+enabled (`docs/en/security/security.rst`, `docs/en/api-guides/external-ram.rst`); the owner's
+products run without it, so PSRAM is plaintext on an external chip:
+- **PSRAM (when present):** ML-DSA verify working memory (public key, signature, message only).
+- **Internal RAM only:** keys, seeds, expanded keys, keygen/sign/encaps/decaps working memory,
+  KEM and TLS handshake secrets, and TLS record buffers (they hold decrypted application data).
+- Enforced by the allocator's operation class, the Kconfig conflict above and the debug assert.
+- Performance caveat: PSRAM shares the cache with flash, and working sets over ≈ 32 KB fall back
+  to raw PSRAM speed and can evict cached code (`external-ram.rst`). Measure ML-DSA-87 verify
+  (41 KB) from PSRAM in P6.
+- If a product later turns on flash encryption, secret-class buffers may move to PSRAM (ESP-IDF
+  states `MBEDTLS_EXTERNAL_MEM_ALLOC` is safe then); that is a Kconfig change, not a redesign.
 
 | Operation (S3, 240 MHz) | Known today | Threshold |
 |---|---|---|
@@ -459,4 +476,3 @@ Resolved 2026-12-04 (primary sources, read directly):
 Still open:
 - **Similarity-scan threshold** (P0): needs a calibration run on a known-clean corpus; can't be
   settled by reading. The 10-token proposal stands until then.
-- **Owner decisions D1–D5** (§0).
