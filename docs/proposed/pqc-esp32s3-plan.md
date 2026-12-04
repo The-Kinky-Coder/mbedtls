@@ -1,6 +1,6 @@
 # Plan: Independent post-quantum implementation for ESP32-S3 (wolfSSL-PQC feature parity)
 
-Status: FINAL DRAFT v4.1 (critic loop: 6.0 → 6.8 → 6.8 → 7.4; stopped at the 4-iteration cap) · Date: 2026-12-03 · Target base: fork branch **`kct-idf-v6.1.1`** (`ce3f348`,
+Status: FINAL DRAFT v4.2 (critic loop: 6.0 → 6.8 → 6.8 → 7.4; stopped at the 4-iteration cap) · Date: 2026-12-04 · Target base: fork branch **`kct-idf-v6.1.1`** (`ce3f348`,
 Mbed TLS 4.1.1 / TF-PSA-Crypto 1.1.1) for ESP-IDF **v6.1.1**
 
 Changes v3→v4: Phase 2 rebuilt on upstream 1.3.0's own SHAKE path, allocator and key format;
@@ -11,6 +11,9 @@ AI-assisted-code clause; all hybrid share sizes; SLH-DSA settled verify-only; QE
 v4→v4.1: outgoing-record limit for ML-DSA certificates; ML-KEM decision D5 and known RAM figures;
 size-macro audit list; wider provenance scan; entropy; dudect method; allocator shim moved to P2;
 SBOM location corrected; debug.c fix corrected.
+v4.1→v4.2: §8 open items resolved against primary sources (PSA 1.5 encodings, IANA registries,
+upstream commit history); Phase 0.5 rewritten as a tree import because of the driver-wrapper
+generation conflict; PIE and similarity threshold remain open with reasons.
 
 ## 0. Scope, provenance model, decisions
 
@@ -147,11 +150,30 @@ P4, P5b ─► P6           P8 (ESP-IDF) and P9 (fuzzing) run alongside from P2
 | **Total** | **≈ 55 wk** |
 
 ### Phase 0.5 – Upstream alignment
-- Cherry-pick upstream TF-PSA-Crypto 1.3.0 `drivers/pqcp/` (driver, `fips202_psa.h`,
-  `pqcp_buffer_alloc.*`, `private/mldsa.h`), the matching core dispatch and config entries, and
-  the Xtensa `mbedtls_ct_*` assembly (benefits the classical code too) onto `kct-idf-v6.1.1`,
-  upstream commit IDs in each message. A full 1.3 bump is an ESP-IDF release decision, not ours.
-- Re-apply ESP driver hooks; log touched core files in `docs/proposed/pqc-upstream-delta.md`.
+- Upstream history makes per-commit cherry-picking impractical: ≈ 90 commits touch
+  `drivers/pqcp/` between v1.1.1 and v1.3.0 (`gh api .../commits?path=drivers/pqcp`), inside a
+  2381-commit range. Instead, **import the v1.3.0 file state** of the PQ-relevant set, as one
+  commit per area citing tag `v1.3.0`:
+  - `drivers/pqcp/` (driver +793/-1, `fips202_psa.h`, `pqcp_buffer_alloc.{c,h}`,
+    `include/tf-psa-crypto/private/{mldsa.h,crypto_struct_pqcp.h}`, `pqcp-config.h`,
+    `wrap_mldsa_native.c`); `mldsa-native` itself needs **no** update (same pinned commit
+    `5772b4f` at v1.1.1 and v1.3.0);
+  - `include/psa/crypto_config.h` PQCP options (+111/-6), `dispatch/psa_crypto_driver_wrappers_no_static.h`;
+  - driver-wrapper templates + `scripts/data_files/driver_jsons/pqcp_driver.json`;
+  - tests: `test_suite_psa_crypto_mldsa.*` (incl. `.dilithium_py.data`, `.multipart`, `.poison`),
+    `test_suite_pqcp_mldsa.*`, `test_suite_dispatch_transparent.mldsa_multipart.data`,
+    `tests/scripts/components-pqcp.sh`, `scripts/maintainer/generate_mldsa_tests.py`;
+  - constant-time: `utilities/constant_time_impl.h`/`_internal.h`, `include/mbedtls/constant_time.h`
+    (Xtensa path `d8c6d0f755` + follow-ups `0daa3ab4c2`, `49b8de4056`, `263ed9a821`, `40e3f4d82d`;
+    Spectre-v1 `7380b26aa7` is separate and optional).
+- **Driver-wrapper conflict (the hard part):** in this fork `core/psa_crypto_driver_wrappers.h`
+  is a generated file whose ESP hooks were hand-edited into the *output*; the jinja template has
+  no `ESP_` references. Upstream's ML-DSA dispatch is +497 lines in the *template*. Regenerating
+  would drop every ESP hook. Resolution: move the ESP hooks into the template (or ESP driver JSON
+  descriptions) first, verify the regenerated header is byte-identical to today's, then import
+  the upstream template changes. Budget stays 3 wk but this step is on the critical path.
+- A full 1.3 bump is an ESP-IDF release decision, not ours.
+- Log touched core files in `docs/proposed/pqc-upstream-delta.md`.
 - Standing check at each phase start: upstream `development` ChangeLog, issues, PRs for ML-KEM /
   ML-DSA exposure; if upstream lands ML-KEM first, P3 becomes a backport.
 - **Exit:** `tests/scripts/all.sh` components `test_default_out_of_box`,
@@ -181,9 +203,24 @@ P4, P5b ─► P6           P8 (ESP-IDF) and P9 (fuzzing) run alongside from P2
   `git grep` audit of every user, committed as a table in the delta log; known users to fix:
   `xxdh_psa_peerkey` (`ssl_misc.h:761`), `debug.c:213`, `sig[]` stack array in
   `x509write_crt.c:390` (4627 B with ML-DSA-87), `pub_raw[]` (`pk.h:124`), static key slots.
-- Identifiers per PSA Crypto API 1.5 (ML-DSA as upstream `private/mldsa.h`; ML-KEM
-  `PSA_KEY_TYPE_ML_KEM_KEY_PAIR` 0x7004 / public 0x4004 / `PSA_ALG_ML_KEM` 0x0c000200; LMS, HSS,
-  XMSS, XMSS^MT, SLH-DSA for P7), copied from spec text.
+- Identifiers, verified against PSA Crypto API 1.5 Appendix B (encodings), 2026-12-04:
+
+  | Identifier | Value |
+  |---|---|
+  | `PSA_KEY_TYPE_ML_DSA_PUBLIC_KEY` / `_KEY_PAIR` | 0x4002 / 0x7002 |
+  | `PSA_KEY_TYPE_ML_KEM_PUBLIC_KEY` / `_KEY_PAIR` | 0x4004 / 0x7004 |
+  | `PSA_KEY_TYPE_LMS_PUBLIC_KEY` / `HSS` / `XMSS` / `XMSS_MT` (public only) | 0x4007 / 0x4008 / 0x400B / 0x400D |
+  | SLH-DSA families SHA2-s / SHA2-f / SHAKE-s / SHAKE-f (public / pair) | 0x4182/0x7182, 0x4184/0x7184, 0x418B/0x718B, 0x418D/0x718D |
+  | `PSA_ALG_ML_DSA` / `DETERMINISTIC_ML_DSA` | 0x06004400 / 0x06004500 |
+  | `PSA_ALG_HASH_ML_DSA(h)` / `DETERMINISTIC_HASH_ML_DSA(h)` | 0x060046hh / 0x060047hh |
+  | `PSA_ALG_SLH_DSA` / `DETERMINISTIC_SLH_DSA` | 0x06004000 / 0x06004100 |
+  | `PSA_ALG_HASH_SLH_DSA(h)` / deterministic | 0x060042hh / 0x060043hh |
+  | `PSA_ALG_LMS` / `HSS` / `XMSS` / `XMSS_MT` | 0x06004800 / 0x06004900 / 0x06004A00 / 0x06004B00 |
+  | `PSA_ALG_ML_KEM` | 0x0C000200 |
+  | `PSA_ALG_SHAKE128` / `SHAKE256` (XOF) | 0x0D000100 / 0x0D000200 |
+
+  ML-DSA values match upstream `private/mldsa.h` (upstream fixed its ML-DSA public-key value in
+  `6bd806d09e`; import that version). Copy into headers from the spec page, not from this table.
 - `psa_encapsulate()`/`psa_decapsulate()` + dispatch, compiled only when a KEM is wanted
   (`PSA_WANT_ALG_ML_KEM`); `PSA_WANT_*` + config checks.
 - **Exit:** (a) P0.5 CI set green; (b) PQ off ⇒ `size` of `libtfpsacrypto.a`, `libmbedx509.a`,
@@ -221,7 +258,8 @@ P4, P5b ─► P6           P8 (ESP-IDF) and P9 (fuzzing) run alongside from P2
   invalid imports rejected; `-fstack-usage` report.
 
 ### Phase 4 – TLS 1.3 hybrid key exchange (RFC 10024)
-Groups 0x11EB / 0x11EC / 0x11ED (confirm in IANA registry while coding). Shares (RFC order:
+Groups 0x11EB / 0x11EC / 0x11ED — **confirmed** in the IANA TLS Supported Groups registry
+(last updated 2026-11-05), all referencing RFC 10024; only X25519MLKEM768 is Recommended = Y. Shares (RFC order:
 ML-KEM first only for X25519MLKEM768):
 
 | Group | Client share | Server share |
@@ -268,7 +306,9 @@ Hybrid share buffer sized to the max over compiled-in groups, **separate** from
 ### Phase 5b – X.509 and TLS 1.3 auth
 - RFC 9881 OIDs (…3.4.3.17/.18/.19) in `x509_oid.c`; message-based verify branches in
   `x509_crt.c` (chain, CRL, CSR); writers.
-- Signature schemes 0x0904–0x0906 (`draft-ietf-tls-mldsa`, pinned rev), TLS 1.3 only.
+- Signature schemes 0x0904–0x0906 (mldsa44/65/87) — **confirmed** in the IANA TLS SignatureScheme
+  registry, reference `RFC-ietf-tls-mldsa-06` (approved, awaiting RFC number): pin draft -06 and
+  switch the citation when the RFC is published. TLS 1.3 only.
 - Incoming: ML-DSA-65 chain ≈ 11 KB+ fits `SSL_IN_CONTENT_LEN` 16384.
 - **Outgoing:** TLS has no outgoing handshake fragmentation here; messages larger than
   `MBEDTLS_SSL_OUT_CONTENT_LEN` fail ("Record too large", `library/ssl_msg.c:2531`). ESP-IDF
@@ -284,8 +324,10 @@ Hybrid share buffer sized to the max over compiled-in groups, **separate** from
 ### Phase 6 – performance and whole-operation timing
 - ESP-IDF bench app: cycles p50/p99/max over 1000 runs, internal heap peak, stack high-water,
   .text per option.
-- Xtensa native backend only if ML-KEM-768 keygen+encaps p99 exceeds §5; PIE semantics read from
-  the TRM first.
+- Xtensa native backend only if ML-KEM-768 keygen+encaps p99 exceeds §5. PIE has 16-bit lane
+  multiplies (`EE.VMUL.S16`, used by esp-dsp's ESP32-S3 `*_aes3.S` FFT and multiply kernels), so a
+  vectorised NTT is plausible; whether its shift/rounding behaviour allows Montgomery/Barrett
+  high-half products is **not yet verified** and must be read from the TRM PIE chapter first.
 - Whole-op CT: ML-KEM decaps valid vs invalid ct (24 h cap); ML-DSA sign with fixed message and
   `rnd`, comparing per-rejection-iteration time.
 - **Exit:** §5 filled with measurements; each meets its threshold or has an owner waiver.
@@ -361,6 +403,17 @@ ASan/UBSan/Valgrind; ssl-opt IDs above; OpenSSL 3.5 in CI image; nightly fuzzing
 provenance scan job (P0); ESP32-S3 DevKit runner for timing/CT, Espressif QEMU for functional.
 
 ## 8. Open items
-PSA 1.5 encodings for ML-KEM/LMS/XMSS/SLH-DSA from spec text (P1); IANA confirmation of
-0x11EB–0x11ED (P4); `draft-ietf-tls-mldsa` revision (P5b); PIE semantics (P6); exact upstream
-commit list for P0.5; similarity threshold calibration on a known-clean corpus (P0).
+Resolved 2026-12-04 (primary sources, read directly):
+- PSA 1.5 encodings → table in Phase 1.
+- Hybrid group codepoints → confirmed in IANA (Phase 4).
+- `draft-ietf-tls-mldsa` revision → pin -06, registered by IANA (Phase 5b).
+- Upstream import list → Phase 0.5 (tree import, not cherry-picks), plus the driver-wrapper
+  generation conflict.
+
+Still open:
+- **PIE `EE.VMUL.S16` semantics** (P6): the instruction exists; its shift/rounding behaviour is
+  unread. The ESP32-S3 TRM HTML page returned no extractable text from the browser; read the PDF
+  PIE chapter at P6 start. Only matters if P6 decides a native backend is needed.
+- **Similarity-scan threshold** (P0): needs a calibration run on a known-clean corpus; can't be
+  settled by reading. The 10-token proposal stands until then.
+- **Owner decisions D1–D5** (§0).
