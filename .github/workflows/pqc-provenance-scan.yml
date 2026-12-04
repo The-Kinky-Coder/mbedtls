@@ -1,0 +1,109 @@
+name: PQC provenance scan
+
+on:
+  pull_request:
+    branches: [kct-idf-v6.1.1]
+    paths: ['**.c', '**.h', '**.S', '**.s', '**.inc']
+  workflow_dispatch:
+    inputs:
+      calibrate:
+        description: Run the threshold calibration instead of a PR scan
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  WOLFSSL_TAG: v5.9.4-stable
+  WOLFSSL_TAG_COMMIT: 3c5eead44904df64e6a5a1f4ebdce377d35a849a
+  MLDSA_NATIVE_COMMIT: 5772b4f4a0105694b1203abb582273f78fa951b7
+  MLKEM_NATIVE_COMMIT: 4d69d6b0358e678e3a694ea1bb8404a41770f68e
+  SCAN_MODE: exact
+  SCAN_THRESHOLD: 10
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          path: repo
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Fetch wolfSSL reference (stays in the runner's temp dir)
+        run: |
+          ref="$RUNNER_TEMP/wolfssl"
+          git clone -q --depth 1 --branch "$WOLFSSL_TAG" https://github.com/wolfSSL/wolfssl.git "$ref/tag"
+          test "$(git -C "$ref/tag" rev-parse HEAD)" = "$WOLFSSL_TAG_COMMIT"
+          git clone -q --depth 1 https://github.com/wolfSSL/wolfssl.git "$ref/master"
+          echo "wolfSSL master scanned at $(git -C "$ref/master" rev-parse HEAD)"
+          for t in tag master; do
+            find "$ref/$t" -mindepth 1 -maxdepth 1 ! -name src ! -name wolfcrypt -exec rm -rf {} +
+            find "$ref/$t/wolfcrypt" -mindepth 1 -maxdepth 1 ! -name src -exec rm -rf {} +
+          done
+
+      - name: Licence and copyright check (ScanCode)
+        if: github.event_name == 'pull_request'
+        working-directory: repo
+        run: |
+          pip install -q scancode-toolkit==33.0.0
+          git diff --name-only --diff-filter=AM "${{ github.event.pull_request.base.sha }}...HEAD" \
+            -- '*.c' '*.h' '*.S' '*.s' '*.inc' > "$RUNNER_TEMP/changed.txt"
+          if [ ! -s "$RUNNER_TEMP/changed.txt" ]; then echo "no C or assembly changes"; exit 0; fi
+          mkdir "$RUNNER_TEMP/changed"
+          xargs -a "$RUNNER_TEMP/changed.txt" cp --parents -t "$RUNNER_TEMP/changed"
+          scancode -q -c -l --json-pp "$RUNNER_TEMP/scancode.json" "$RUNNER_TEMP/changed"
+          python3 - "$RUNNER_TEMP/scancode.json" <<'EOF'
+          import json, re, sys
+          bad = []
+          for f in json.load(open(sys.argv[1]))['files']:
+              s = json.dumps(f)
+              if re.search(r'(?i)wolfssl|GPL-3\.0', s):
+                  bad.append(f['path'])
+          for p in bad:
+              print('flagged:', p)
+          sys.exit(1 if bad else 0)
+          EOF
+
+      - name: Similarity scan of added lines
+        if: github.event_name == 'pull_request'
+        working-directory: repo
+        run: |
+          python3 -I scripts/pqc_similarity_scan.py \
+            --reference "$RUNNER_TEMP/wolfssl/tag" --reference "$RUNNER_TEMP/wolfssl/master" \
+            --base "${{ github.event.pull_request.base.sha }}" --head HEAD \
+            --mode "$SCAN_MODE" --threshold "$SCAN_THRESHOLD" --json "$RUNNER_TEMP/matches.json"
+
+      - name: Calibration
+        if: github.event_name == 'workflow_dispatch' && inputs.calibrate
+        run: |
+          c="$RUNNER_TEMP/clean"
+          git clone -q https://github.com/pq-code-package/mldsa-native.git "$c/mldsa-native"
+          git -C "$c/mldsa-native" checkout -q "$MLDSA_NATIVE_COMMIT"
+          git clone -q https://github.com/pq-code-package/mlkem-native.git "$c/mlkem-native"
+          git -C "$c/mlkem-native" checkout -q "$MLKEM_NATIVE_COMMIT"
+          scan() {
+            echo "### $1"
+            python3 -I repo/scripts/pqc_similarity_scan.py \
+              --reference "$RUNNER_TEMP/wolfssl/tag" --reference "$RUNNER_TEMP/wolfssl/master" \
+              --candidate "$2" --calibrate 8 10 12 16 20 24 32 48 --json "$RUNNER_TEMP/calib-$1.json"
+          }
+          scan mbedtls-builtin repo/tf-psa-crypto/drivers/builtin/src
+          scan mbedtls-ssl repo/library
+          scan mldsa-native "$c/mldsa-native/mldsa"
+          scan mlkem-native "$c/mlkem-native/mlkem"
+
+      - name: Keep match locations (no reference text)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pqc-scan-results
+          path: |
+            ${{ runner.temp }}/matches.json
+            ${{ runner.temp }}/calib-*.json
+          if-no-files-found: ignore

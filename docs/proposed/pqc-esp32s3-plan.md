@@ -115,9 +115,13 @@ default-on. Harvest test certificates, interop setup, author notes; author attes
 4. **Mechanical check:** CI job run by a non-author compares every PR's added C against wolfSSL
    sources — all of `src/` (incl. `tls.c` TLSX_KeyShare*, `internal.c`) and `wolfcrypt/src/`
    (incl. `asn.c`, `wc_mlkem*.c`, `dilithium.c`, `wc_lms*.c`, `wc_xmss*.c`, SLH-DSA files,
-   `port/**`, `*.S`) — for all added C **and assembly**, with ScanCode-toolkit copyright/licence detection plus a token-based
-   similarity tool (e.g. JPlag); any match ≥ the threshold set at P0 (proposal: 10 consecutive
-   normalised tokens outside spec-defined constant tables) blocks merge pending review.
+   `port/**`, `*.S`) — for all added C **and assembly**, with ScanCode-toolkit copyright/licence detection plus a token-run matcher
+   (`scripts/pqc_similarity_scan.py`, not JPlag: JPlag scores whole-file similarity between
+   pairs of submissions, while the rule here is about any shared run of tokens in added lines);
+   any match ≥ the threshold set at P0 (proposal: 10 consecutive normalised tokens outside
+   spec-defined constant tables) blocks merge pending review. Job:
+   `.github/workflows/pqc-provenance-scan.yml`. Output gives locations only, never wolfSSL text,
+   so authors can read it without exposure.
    wolfSSL sources live only in that job's container, never in the repo or on authors' machines.
 5. Enforcer: named maintainer checks the PR-template attestation. Custodian of attestations:
    owner's legal/compliance contact. DCO sign-off + `Spec-Ref:` trailer per commit.
@@ -474,5 +478,9 @@ Resolved 2026-12-04 (primary sources, read directly):
   generation conflict.
 
 Still open:
-- **Similarity-scan threshold** (P0): needs a calibration run on a known-clean corpus; can't be
-  settled by reading. The 10-token proposal stands until then.
+- **Similarity-scan threshold** (P0): set from the calibration run (`workflow_dispatch` on the
+  scan job; corpus: mbedtls builtin crypto, mbedtls `library/`, mldsa-native, mlkem-native). Local
+  pre-check on two unrelated mbedtls trees (p256-m vs sha3/sha256, 6.5 k tokens, 2026-12-04):
+  ≥ 10 tokens gives 15 matches with raw tokens and 119 with identifiers normalised, 0 at ≥ 16 raw
+  and ≥ 24 normalised. So 10 normalised tokens would flag almost every PR; expect the
+  calibrated value to be higher, or the mode to be raw tokens.
