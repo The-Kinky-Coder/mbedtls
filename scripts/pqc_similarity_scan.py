@@ -22,18 +22,23 @@ TOKEN_RE = re.compile(r'''
   | (?P<str>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')
   | (?P<tok>[A-Za-z_][A-Za-z0-9_]*|\.?\d[\w.]*|<<=|>>=|->|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[-+*/%&|^!=<>]=|\#\#|.)
 ''', re.S | re.X)
-TABLE_TOKENS = frozenset(['NUM', ',', '{', '}', '(', ')', ';', '-'])
+INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include\b[^\n]*', re.M)
+
+
+def is_table(run):
+    return len({t for t in run if t[0].isalpha() or t[0] == '_'} - {'NUM', 'STR'}) <= 3
 
 
 def tokenize(text, mode):
     toks, lines = [], []
     line = 1
+    text = INCLUDE_RE.sub('', text)
     for m in TOKEN_RE.finditer(text):
         kind = m.lastgroup
         s = m.group()
         if kind == 'tok' or kind == 'str':
             if kind == 'str':
-                t = 'STR'
+                t = s if mode == 'exact' else 'STR'
             elif NUM_RE.match(s):
                 t = s.lower() if mode == 'exact' else 'NUM'
             elif mode == 'exact' or s in KEYWORDS or not (s[0].isalpha() or s[0] == '_'):
@@ -97,7 +102,7 @@ def scan_fragment(ref, toks, lines, k):
             continue
         n, fi, j = best
         run = toks[i:i + n]
-        if not all(t in TABLE_TOKENS for t in run):
+        if not is_table(run):
             found.append({
                 'tokens': n,
                 'candidate_lines': [lines[i], lines[i + n - 1]],
