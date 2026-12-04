@@ -17,6 +17,17 @@ If the provided content is part of the present PR remove the # symbol.
 - **tests**  provided | not required because: 
 
 
+## Post-quantum provenance (PQC PRs only, otherwise delete this section)
+
+See `docs/proposed/pqc-esp32s3-plan.md` §3 and `docs/proposed/pqc-provenance.md`.
+
+- [ ] I wrote this change only from inputs listed in `docs/proposed/pqc-provenance.md`.
+- [ ] I have not read wolfSSL source, history, patches or forks, and nothing here derives from them.
+- [ ] Every commit has a `Signed-off-by:` (DCO) and a `Spec-Ref:` trailer naming the clause it implements.
+- AI tool used: none | name and version: 
+  - [ ] If one was used, I reviewed every line against the listed inputs.
+- Similarity-scan job result: pending | pass | flagged, see: 
+
 
 ## Notes for the submitter
 
