@@ -349,8 +349,27 @@ Hybrid share buffer sized to the max over compiled-in groups, **separate** from
   - Timing: §1.7 documents the 5-stage pipeline, interlocks and multiplier resource hazards; it
     does **not** state that execution time is independent of operand values. A PIE backend adds
     `EE.VMUL.S16`, `EE.FFT.R2BF.S16` and `VADDS/VSUBS` to the P6-early dudect kernel set.
-  - Not in the TRM, check in ESP-IDF before writing PIE code: whether FreeRTOS saves and restores
-    the QR/QACC/ACCX/SAR/SAR_BYTE state on context switch for tasks that use PIE.
+  - Task switching (ESP-IDF v6.1.1 source, read 2026-12-04): PIE is Xtensa coprocessor 3,
+    `cop_ai` (`components/xtensa/esp32s3/include/xtensa/config/tie.h`), with a 208-byte save area
+    holding q0–q7, ACCX, QACC_H/L, SAR_BYTE, FFT_BIT_WIDTH and UA_STATE. The FreeRTOS port saves it
+    **lazily**: `CPENABLE` is cleared on every switch (`portasm.S`), the next PIE instruction traps,
+    and `_xt_coproc_exc` (`components/xtensa/xtensa_vectors.S`) stores the previous owner's state
+    and loads the new owner's. The shift amount `SAR` is a core register saved in every interrupt
+    frame (`XT_STK_SAR`). So PIE code is correct under preemption without extra work.
+  - Consequences for a PIE backend:
+    - On dual-core builds the first coprocessor use **pins the task to its current core for
+      good** (`_frxt_coproc_exc_hook`). The TLS task gets pinned on its first PQ operation; the
+      FPU already behaves this way.
+    - Coprocessor instructions must not run in ISRs or the kernel (`xtensa_rtos.h`). PSA PQ calls
+      from interrupt context are unsupported; document it.
+    - The save area is reserved on **every** task's stack anyway (`XT_CP_SIZE`, `port.c`), so PIE
+      adds no stack cost.
+    - Secret hygiene: with lazy switching, the last PIE values stay in the hardware registers after
+      the operation returns and may later be copied into the task's stack save area. On task
+      deletion `_xt_coproc_release` (`xtensa_context.S`) only clears ownership; it does not wipe
+      the registers. A task whose first PIE use finds no saved state gets the registers as they
+      are. Rule: every PIE routine clears q0–q7, QACC and ACCX (`EE.ZERO.Q`, `EE.ZERO.QACC`,
+      `EE.ZERO.ACCX`) before it returns.
 - Whole-op CT: ML-KEM decaps valid vs invalid ct (24 h cap); ML-DSA sign with fixed message and
   `rnd`, comparing per-rejection-iteration time.
 - **Exit:** §5 filled with measurements; each meets its threshold or has an owner waiver.
@@ -432,12 +451,12 @@ Resolved 2026-12-04 (primary sources, read directly):
 - `draft-ietf-tls-mldsa` revision → pin -06, registered by IANA (Phase 5b).
 - PIE instruction behaviour → ESP32-S3 TRM v1.8 Chapter 1 (Phase 6): usable for ML-KEM, not ML-DSA
   or Keccak.
+- PIE on context switch → ESP-IDF v6.1.1 FreeRTOS port saves it lazily as coprocessor 3; rules
+  for a PIE backend in Phase 6.
 - Upstream import list → Phase 0.5 (tree import, not cherry-picks), plus the driver-wrapper
   generation conflict.
 
 Still open:
-- **PIE task-switch handling in ESP-IDF** (P6, only if a PIE backend is chosen): whether
-  FreeRTOS preserves the PIE registers across context switches. Not covered by the TRM.
 - **Similarity-scan threshold** (P0): needs a calibration run on a known-clean corpus; can't be
   settled by reading. The 10-token proposal stands until then.
 - **Owner decisions D1–D5** (§0).
