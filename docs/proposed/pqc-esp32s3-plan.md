@@ -324,10 +324,33 @@ Hybrid share buffer sized to the max over compiled-in groups, **separate** from
 ### Phase 6 – performance and whole-operation timing
 - ESP-IDF bench app: cycles p50/p99/max over 1000 runs, internal heap peak, stack high-water,
   .text per option.
-- Xtensa native backend only if ML-KEM-768 keygen+encaps p99 exceeds §5. PIE has 16-bit lane
-  multiplies (`EE.VMUL.S16`, used by esp-dsp's ESP32-S3 `*_aes3.S` FFT and multiply kernels), so a
-  vectorised NTT is plausible; whether its shift/rounding behaviour allows Montgomery/Barrett
-  high-half products is **not yet verified** and must be read from the TRM PIE chapter first.
+- Xtensa native backend only if ML-KEM-768 keygen+encaps p99 exceeds §5. What PIE can do,
+  from the ESP32-S3 TRM v1.8, Chapter 1 (read 2026-12-04):
+  - **ML-KEM NTT: feasible.** `EE.VMUL.S16`/`.U16` (§1.8.122) computes eight 16×16→32 products,
+    shifts each right by `SAR[5:0]` and keeps the low 16 bits. `SAR`=0 gives the low half,
+    `SAR`=16 the high half (the arithmetic-vs-logical question doesn't arise because only bits
+    16–31 are kept). So Montgomery multiplication vectorises as
+    `lo=VMUL(a,b)|SAR0; hi=VMUL(a,b)|SAR16; t=VMUL(lo,QINV)|SAR0; r=hi-VMUL(t,q)|SAR16`
+    (exact, because Montgomery makes the low halves cancel), and Barrett uses `SAR`=26.
+    `SAR` is one implicit register, so group multiplies by shift value.
+  - Add/subtract: `EE.VADDS`/`VSUBS` **saturate**. Wraparound add/sub comes from the butterfly
+    `EE.FFT.R2BF.S16` (§1.8.13: sums and differences of lane pairs), which fits NTT butterflies
+    but fixes the lane interleaving. Saturating ops are safe only where coefficient bounds
+    provably stay inside int16.
+  - No 16-bit lane shifts (`EE.VSL.32`/`VSR.32` work on 32-bit lanes only); shift 16-bit lanes by
+    multiplying by a power of two.
+  - **ML-DSA: no help.** PIE has only 8-bit and 16-bit multipliers (§1.3); ML-DSA needs 32×32→64
+    for q = 8 380 417. ML-DSA stays on the scalar core.
+  - **Keccak: little help.** 128-bit AND/OR/XOR/NOT exist, but rotations only on 32-bit lanes with a
+    single `SAR` per instruction, while Keccak rotates each lane by a different amount. Scalar
+    Keccak stays.
+  - 128-bit loads and stores silently clear the low 4 address bits (§1.5.3), so coefficient
+    arrays must be 16-byte aligned (check mlkem-native's poly alignment, or copy).
+  - Timing: §1.7 documents the 5-stage pipeline, interlocks and multiplier resource hazards; it
+    does **not** state that execution time is independent of operand values. A PIE backend adds
+    `EE.VMUL.S16`, `EE.FFT.R2BF.S16` and `VADDS/VSUBS` to the P6-early dudect kernel set.
+  - Not in the TRM, check in ESP-IDF before writing PIE code: whether FreeRTOS saves and restores
+    the QR/QACC/ACCX/SAR/SAR_BYTE state on context switch for tasks that use PIE.
 - Whole-op CT: ML-KEM decaps valid vs invalid ct (24 h cap); ML-DSA sign with fixed message and
   `rnd`, comparing per-rejection-iteration time.
 - **Exit:** §5 filled with measurements; each meets its threshold or has an owner waiver.
@@ -407,13 +430,14 @@ Resolved 2026-12-04 (primary sources, read directly):
 - PSA 1.5 encodings → table in Phase 1.
 - Hybrid group codepoints → confirmed in IANA (Phase 4).
 - `draft-ietf-tls-mldsa` revision → pin -06, registered by IANA (Phase 5b).
+- PIE instruction behaviour → ESP32-S3 TRM v1.8 Chapter 1 (Phase 6): usable for ML-KEM, not ML-DSA
+  or Keccak.
 - Upstream import list → Phase 0.5 (tree import, not cherry-picks), plus the driver-wrapper
   generation conflict.
 
 Still open:
-- **PIE `EE.VMUL.S16` semantics** (P6): the instruction exists; its shift/rounding behaviour is
-  unread. The ESP32-S3 TRM HTML page returned no extractable text from the browser; read the PDF
-  PIE chapter at P6 start. Only matters if P6 decides a native backend is needed.
+- **PIE task-switch handling in ESP-IDF** (P6, only if a PIE backend is chosen): whether
+  FreeRTOS preserves the PIE registers across context switches. Not covered by the TRM.
 - **Similarity-scan threshold** (P0): needs a calibration run on a known-clean corpus; can't be
   settled by reading. The 10-token proposal stands until then.
 - **Owner decisions D1–D5** (§0).
