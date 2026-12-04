@@ -128,7 +128,11 @@ default-on. Harvest test certificates, interop setup, author notes; author attes
    wolfSSL sources live only in that job's container, never in the repo or on authors' machines.
 5. Enforcer: named maintainer checks the PR-template attestation. Custodian of attestations:
    owner's legal/compliance contact. DCO sign-off + `Spec-Ref:` trailer per commit.
-6. Legal sign-off recorded before P0.5 (this plan is not legal advice).
+   **Named 2026-12-04:** maintainer and custodian are both The Kinky Coder (the owner). The
+   owner is also an author, so for their own PRs the attestation is self-checked; the scan job
+   remains the independent check.
+6. Legal sign-off recorded before P0.5 (this plan is not legal advice). **Signed off by The Kinky
+   Coder, 2026-12-04.**
 
 ## 4. Phases
 
@@ -488,4 +492,4 @@ Resolved 2026-12-04 (primary sources, read directly):
   generation conflict.
 
 Still open:
-- (none blocking; owner items in §3: attestation maintainer, legal contact, legal sign-off)
+- None. Phase 0 is complete; Phase 0.5 may start.
