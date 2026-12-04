@@ -44,6 +44,7 @@
 #include "../drivers/p256-m/p256-m_driver_entrypoints.h"
 
 #endif
+
 /* Headers for esp_ecdsa opaque driver */
 #if defined(ESP_ECDSA_DRIVER_ENABLED)
 #include "../../../port/psa_driver/include/psa_crypto_driver_esp_ecdsa.h"
@@ -65,6 +66,7 @@
 #define MBEDTLS_TEST_OPAQUE_DRIVER_ID (2)
 #define MBEDTLS_TEST_TRANSPARENT_DRIVER_ID (3)
 #define P256_TRANSPARENT_DRIVER_ID (4)
+
 
 /* END-driver id */
 
@@ -201,6 +203,8 @@ psa_status_t psa_driver_wrapper_export_public_key(
                             data_length
         ));
 #endif
+
+
 #if defined(ESP_ECDSA_DRIVER_ENABLED) && defined(ESP_ECDSA_SIGN_DRIVER_ENABLED)
         case PSA_KEY_LOCATION_ESP_ECDSA:
             if( PSA_KEY_TYPE_IS_ECC( psa_get_key_type(attributes) ) &&

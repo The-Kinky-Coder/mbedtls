@@ -184,6 +184,14 @@ P4, P5b ─► P6           P8 (ESP-IDF) and P9 (fuzzing) run alongside from P2
   would drop every ESP hook. Resolution: move the ESP hooks into the template (or ESP driver JSON
   descriptions) first, verify the regenerated header is byte-identical to today's, then import
   the upstream template changes. Budget stays 3 wk but this step is on the critical path.
+  **Done 2026-12-04:** every ESP hook is now in the two `.jinja` templates. 59 hunks were placed
+  by exact line mapping (fuzzy `git apply` put `verify_hash` code into `sign_hash_start`, so it
+  was abandoned). The include and ID blocks are literal text after the JSON loops, and
+  `esp_sha`/`esp_aes` were dropped from `driverlist.json` because each listed driver adds an
+  empty iteration (a blank line) to every JSON-driven dispatch loop. Regenerated output matched
+  the committed files in every non-blank line; reproducing the last 7 blank lines would have
+  meant editing the shared `OS-template-*.jinja`, so the regenerated files were committed
+  instead. `generate_driver_wrappers.py` now reproduces `core/` byte for byte.
 - A full 1.3 bump is an ESP-IDF release decision, not ours.
 - Log touched core files in `docs/proposed/pqc-upstream-delta.md`.
 - Standing check at each phase start: upstream `development` ChangeLog, issues, PRs for ML-KEM /

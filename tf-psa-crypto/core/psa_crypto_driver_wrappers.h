@@ -47,6 +47,7 @@
 
 #endif
 
+
 /* Headers for esp_sha transparent driver */
 #if defined(ESP_SHA_DRIVER_ENABLED)
 #include "../../../port/psa_driver/include/psa_crypto_driver_esp_sha.h"
@@ -104,6 +105,7 @@
 #define MBEDTLS_TEST_OPAQUE_DRIVER_ID (2)
 #define MBEDTLS_TEST_TRANSPARENT_DRIVER_ID (3)
 #define P256_TRANSPARENT_DRIVER_ID (4)
+
 #define ESP_SHA_TRANSPARENT_DRIVER_ID (5)
 #define ESP_AES_TRANSPARENT_DRIVER_ID (6)
 #define ESP_MD5_TRANSPARENT_DRIVER_ID (7)
@@ -1111,6 +1113,7 @@ static inline psa_status_t psa_driver_wrapper_import_key(
                             bits
         ));
 #endif
+
 
 #if defined(ESP_ECDSA_DRIVER_ENABLED) && defined(ESP_ECDSA_SIGN_DRIVER_ENABLED)
         case PSA_KEY_LOCATION_ESP_ECDSA:
