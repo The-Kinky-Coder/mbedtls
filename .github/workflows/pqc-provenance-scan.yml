@@ -22,7 +22,8 @@ env:
   MLDSA_NATIVE_COMMIT: 5772b4f4a0105694b1203abb582273f78fa951b7
   MLKEM_NATIVE_COMMIT: 4d69d6b0358e678e3a694ea1bb8404a41770f68e
   SCAN_MODE: exact
-  SCAN_THRESHOLD: 10
+  SCAN_THRESHOLD: 32
+  SCAN_WARN: 20
 
 jobs:
   scan:
@@ -79,7 +80,7 @@ jobs:
           python3 -I scripts/pqc_similarity_scan.py \
             --reference "$RUNNER_TEMP/wolfssl/tag" --reference "$RUNNER_TEMP/wolfssl/master" \
             --base "${{ github.event.pull_request.base.sha }}" --head HEAD \
-            --mode "$SCAN_MODE" --threshold "$SCAN_THRESHOLD" --json "$RUNNER_TEMP/matches.json"
+            --mode "$SCAN_MODE" --threshold "$SCAN_THRESHOLD" --warn "$SCAN_WARN" --json "$RUNNER_TEMP/matches.json"
 
       - name: Calibration
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.calibrate)

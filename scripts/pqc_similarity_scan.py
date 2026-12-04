@@ -163,9 +163,10 @@ def main():
     ap.add_argument('--repo', default='.')
     ap.add_argument('--base', help='scan only lines added since this commit')
     ap.add_argument('--head', default='HEAD')
-    ap.add_argument('--mode', choices=['exact', 'ident', 'full'], default='full',
+    ap.add_argument('--mode', choices=['exact', 'ident', 'full'], default='exact',
                     help='exact: raw tokens; ident: identifiers -> ID; full: also numbers -> NUM')
-    ap.add_argument('--threshold', type=int, default=10)
+    ap.add_argument('--threshold', type=int, default=32, help='fail on runs of at least this many tokens')
+    ap.add_argument('--warn', type=int, help='also report shorter runs down to this length, without failing')
     ap.add_argument('--calibrate', type=int, nargs='*',
                     help='report match counts at each of these thresholds for every mode, never fail')
     ap.add_argument('--json', help='write all matches here')
@@ -192,15 +193,18 @@ def main():
                 json.dump(report, fh, indent=1)
         return 0
 
-    matches = run_mode(args, frags, args.mode, args.threshold)
+    matches = run_mode(args, frags, args.mode, min(args.warn or args.threshold, args.threshold))
     for m in sorted(matches, key=lambda m: -m['tokens']):
-        print('{candidate_file}:{c[0]}-{c[1]}  {tokens} tokens  ~ reference {reference_file}:{r[0]}-{r[1]}'.format(
-            c=m['candidate_lines'], r=m['reference_lines'], **m))
+        level = 'BLOCK' if m['tokens'] >= args.threshold else 'review'
+        print('{level:6} {candidate_file}:{c[0]}-{c[1]}  {tokens} tokens  ~ reference {reference_file}:{r[0]}-{r[1]}'.format(
+            level=level, c=m['candidate_lines'], r=m['reference_lines'], **m))
     if args.json:
         with open(args.json, 'w') as fh:
             json.dump(matches, fh, indent=1)
-    print(f'{len(matches)} match(es) of >= {args.threshold} tokens ({args.mode})')
-    return 1 if matches else 0
+    blocking = sum(m['tokens'] >= args.threshold for m in matches)
+    print(f'{blocking} blocking match(es) of >= {args.threshold} tokens, '
+          f'{len(matches) - blocking} to review ({args.mode})')
+    return 1 if blocking else 0
 
 
 if __name__ == '__main__':

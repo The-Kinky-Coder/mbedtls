@@ -118,8 +118,11 @@ default-on. Harvest test certificates, interop setup, author notes; author attes
    `port/**`, `*.S`) — for all added C **and assembly**, with ScanCode-toolkit copyright/licence detection plus a token-run matcher
    (`scripts/pqc_similarity_scan.py`, not JPlag: JPlag scores whole-file similarity between
    pairs of submissions, while the rule here is about any shared run of tokens in added lines);
-   any match ≥ the threshold set at P0 (proposal: 10 consecutive normalised tokens outside
-   spec-defined constant tables) blocks merge pending review. Job:
+   a run of ≥ 32 consecutive raw tokens (constant tables and `#include` lists excluded) blocks merge
+   pending review; runs of 20–31 tokens are listed for the reviewer without blocking. Threshold
+   calibrated 2026-12-04 (below). The scan catches copying, not paraphrase: renamed identifiers
+   defeat raw-token matching, and the normalised mode is too noisy to block on (≥ 48 tokens still
+   matched 10 times in mbedtls' own crypto). The attestation (item 5) covers the rest. Job:
    `.github/workflows/pqc-provenance-scan.yml`. Output gives locations only, never wolfSSL text,
    so authors can read it without exposure.
    wolfSSL sources live only in that job's container, never in the repo or on authors' machines.
@@ -472,15 +475,17 @@ Resolved 2026-12-04 (primary sources, read directly):
 - `draft-ietf-tls-mldsa` revision → pin -06, registered by IANA (Phase 5b).
 - PIE instruction behaviour → ESP32-S3 TRM v1.8 Chapter 1 (Phase 6): usable for ML-KEM, not ML-DSA
   or Keccak.
+- Similarity-scan threshold → 32 raw tokens blocks, 20–31 reviewed. Calibration run
+  47240301130 (2026-12-04) against wolfSSL `v5.9.4-stable` + `master` `f9473af`, 984 k tokens of
+  clean code (mbedtls builtin crypto, mbedtls `library/`, mldsa-native, mlkem-native). Raw-token
+  matches at ≥ 16 / 24 / 32 / 48: builtin 19 / 11 / 4 / 0; ssl 6 / 0 / 0 / 0; mldsa-native
+  19 / 10 / 0 / 0; mlkem-native 92 / 12 / 0 / 0. Everything left at ≥ 20 is algorithm-forced
+  (hash round macros, Poly1305 limbs, Keccak and NTT assembly). The 10-token proposal would have
+  flagged 294 runs in mbedtls' own crypto. Re-run by pushing to `pqc-calibration`.
 - PIE on context switch → ESP-IDF v6.1.1 FreeRTOS port saves it lazily as coprocessor 3; rules
   for a PIE backend in Phase 6.
 - Upstream import list → Phase 0.5 (tree import, not cherry-picks), plus the driver-wrapper
   generation conflict.
 
 Still open:
-- **Similarity-scan threshold** (P0): set from the calibration run (`workflow_dispatch` on the
-  scan job; corpus: mbedtls builtin crypto, mbedtls `library/`, mldsa-native, mlkem-native). Local
-  pre-check on two unrelated mbedtls trees (p256-m vs sha3/sha256, 6.5 k tokens, 2026-12-04):
-  ≥ 10 tokens gives 15 matches with raw tokens and 119 with identifiers normalised, 0 at ≥ 16 raw
-  and ≥ 24 normalised. So 10 normalised tokens would flag almost every PR; expect the
-  calibrated value to be higher, or the mode to be raw tokens.
+- (none blocking; owner items in §3: attestation maintainer, legal contact, legal sign-off)
