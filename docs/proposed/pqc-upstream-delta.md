@@ -101,3 +101,24 @@ Suites that write key files (`storage_format`, `psa_its`, `persistent_key`,
 `slot_management`) race on files in the working directory under `ctest -j`; they must run
 serially. The three `storage_format` "failures" seen on the unmodified tip with ML-DSA on were
 this race.
+
+## Status at end of 2026-12-04
+
+Host results (`scripts/pqc_host_test.sh`, run in WSL Ubuntu 24.04):
+
+| Config | Unmodified tip | After import |
+|---|---|---|
+| default | 126/126 | 133/133 |
+| ML-DSA-87 on | 126/126 (serial storage) | 133/133 |
+| full + ML-DSA-87, ASan | 24 failing of 126 | 24 failing of 133 |
+
+The full-config failures (pk, pkparse, nist_kw, psa_crypto_hash, entropy, …) already happen on
+the unmodified tip, so they are not from the import; likely the Espressif changes or the test
+shims, not yet investigated. **Open:** under full + ASan the imported ML-DSA and dispatch suites
+(`psa_crypto_mldsa.*`, `dispatch_transparent.*`) fail although they pass in the ML-DSA config.
+Next steps, in order:
+
+1. Run one failing ML-DSA suite under full + ASan and read the first failure
+   (`~/pqc/imp2-full-asan/tf-psa-crypto/build/tests`).
+2. Find why the full config fails on the unmodified tip.
+3. ESP-IDF v6.1.1 esp32s3 build (Phase 0.5 exit); no IDF toolchain on this machine yet.
